@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=RustDesk Privacy Off
+Name[zh_CN]=RustDesk 防窥关
+Comment=Restore physical display (soft mirror on first press, full teardown on second)
+Comment[zh_CN]=恢复本机面板（首次镜像不断流，再次彻底关闭）
+Exec=@BINDIR@/rd-privacy-off
+Icon=video-display
+Categories=Utility;
+X-KDE-Shortcuts=@SHORTCUT_OFF@
+StartupNotify=false
+NoDisplay=false

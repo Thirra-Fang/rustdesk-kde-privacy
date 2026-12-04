@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Soft OFF (default from ON): re-enable physical display as a mirror of the
+# virtual screen. RustDesk keeps capturing the virtual head -> usually no reconnect.
+# Second press (mode=soft) or --full / RD_PRIVACY_FULL=1: tear down virtual screen.
+set -euo pipefail
+
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=/dev/null
+source "${RD_PRIVACY_LIB:-${SCRIPT_DIR}/rd-privacy-lib.sh}"
+
+usage() {
+  cat <<'EOF'
+Usage: rd-privacy-off [OPTIONS]
+
+Disable privacy mode:
+  - First call while ON: soft-off (mirrors virtual screen onto physical panel so
+    you can view the local screen without breaking an active RustDesk session).
+  - Second call (while SOFT) or with --full: full teardown (removes virtual
+    monitor and restores standalone physical display).
+
+Options:
+  -f, --full               Force immediate full teardown (same as RD_PRIVACY_FULL=1)
+      --soft               Force soft-off mirroring if virtual output exists
+  -V, --version            Show version and exit
+  -h, --help               Show this help message and exit
+EOF
+}
+
+cli_full=""
+cli_soft="0"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -f|--full)
+      cli_full="1"
+      shift
+      ;;
+    --soft)
+      cli_soft="1"
+      shift
+      ;;
+    -V|--version)
+      echo "rd-privacy-off ${RD_PRIVACY_VERSION}"
+      exit 0
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+rd_privacy_init_vars
+mkdir -p "$STATE_DIR"
+
+if [[ -f "${STATE_DIR}/virtual" ]]; then
+  saved_virt="$(tr -d '[:space:]' <"${STATE_DIR}/virtual")"
+  [[ -n "$saved_virt" ]] && VIRT_OUTPUT="$saved_virt"
+fi
+PHYSICAL="$(rd_privacy_detect_physical 1)"
+
+mode="$(rd_privacy_get_mode)"
+full="${cli_full:-${RD_PRIVACY_FULL:-0}}"
+
+# Already soft/off (unless --soft forced), or explicit full teardown -> destroy virtual.
+if [[ "$full" == "1" || ( "$cli_soft" != "1" && ( "$mode" == "soft" || "$mode" == "off" ) ) ]]; then
+  rd_privacy_teardown "$PHYSICAL"
+  if rd_privacy_is_zh; then
+    rd_privacy_notify "防窥已彻底关闭" "已回到仅本机面板；若远端画面卡住请重连"
+  else
+    rd_privacy_notify "Privacy Fully Off" "Restored physical display only; reconnect RustDesk if remote stream froze"
+  fi
+  echo "privacy off: full teardown (${PHYSICAL} only)"
+  exit 0
+fi
+
+# Soft off: show local panel by mirroring the virtual output (capture target stays).
+if ! rd_privacy_virtual_output_present; then
+  rd_privacy_teardown "$PHYSICAL"
+  if rd_privacy_is_zh; then
+    rd_privacy_notify "防窥已关闭" "虚拟屏不存在，已恢复本机面板"
+  else
+    rd_privacy_notify "Privacy Off" "Virtual monitor missing; restored physical display"
+  fi
+  echo "privacy off: virtual missing, full teardown"
+  exit 0
+fi
+
+kscreen-doctor \
+  "output.${PHYSICAL}.enable" \
+  "output.${PHYSICAL}.mirror.${VIRT_OUTPUT}" \
+  "output.${VIRT_OUTPUT}.enable" \
+  "output.${VIRT_OUTPUT}.priority.1"
+
+rd_privacy_set_mode "soft"
+rm -f "${STATE_DIR}/active"
+# Soft-off keeps virtual as capture target; icons stay on primary screen 0.
+# Avoid plasmashell restart mid-session by default.
+rd_privacy_restore_desktop_icons 0 0
+
+if rd_privacy_is_zh; then
+  rd_privacy_notify "本机画面已恢复（镜像）" "远端一般无需重连；再执行一次关防窥=彻底关闭"
+else
+  rd_privacy_notify "Local Display Restored (Mirror)" "Remote stream preserved; trigger Privacy Off again for full teardown"
+fi
+echo "privacy soft-off: ${PHYSICAL} mirrors ${VIRT_OUTPUT} (RustDesk capture kept)"

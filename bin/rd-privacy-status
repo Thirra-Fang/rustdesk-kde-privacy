@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Show privacy state: ON / SOFT / OFF / PARTIAL
+# Exit codes: 0=ON, 1=OFF, 2=PARTIAL, 3=SOFT
+set -euo pipefail
+
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=/dev/null
+source "${RD_PRIVACY_LIB:-${SCRIPT_DIR}/rd-privacy-lib.sh}"
+
+usage() {
+  cat <<'EOF'
+Usage: rd-privacy-status [OPTIONS]
+
+Print current privacy screen state and exit with a machine-readable status code:
+  0  ON       Virtual monitor active, physical display disabled
+  1  OFF      Physical display active, no virtual monitor
+  2  PARTIAL  Inconsistent state (run rd-privacy-rescue to recover)
+  3  SOFT     Virtual monitor active, physical display mirrors virtual screen
+
+Options:
+  -V, --version            Show version and exit
+  -h, --help               Show this help message and exit
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -V|--version)
+      echo "rd-privacy-status ${RD_PRIVACY_VERSION}"
+      exit 0
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+rd_privacy_init_vars
+
+if [[ -f "${STATE_DIR}/virtual" ]]; then
+  saved_virt="$(tr -d '[:space:]' <"${STATE_DIR}/virtual")"
+  [[ -n "$saved_virt" ]] && VIRT_OUTPUT="$saved_virt"
+fi
+PHYSICAL="$(rd_privacy_detect_physical 1)"
+mode="$(rd_privacy_get_mode)"
+
+proc_alive=0
+pid=""
+if [[ -f "$PID_FILE" ]]; then
+  pid="$(tr -d '[:space:]' <"$PID_FILE")"
+  if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+    proc_alive=1
+  fi
+fi
+if [[ "$proc_alive" -eq 0 ]] && pgrep -af "krfb-virtualmonitor --name ${VIRT_NAME}" >/dev/null 2>&1; then
+  proc_alive=1
+  pid="$(pgrep -af "krfb-virtualmonitor --name ${VIRT_NAME}" | awk 'NR==1{print $1}')"
+fi
+
+virt_present=0
+phys_enabled="unknown"
+phys_mirror=""
+virt_info=""
+phys_info=""
+current=""
+
+while IFS= read -r line; do
+  if [[ "$line" =~ ^Output:[[:space:]]*[0-9]+[[:space:]]+([^[:space:]]+) ]]; then
+    current="${BASH_REMATCH[1]}"
+    continue
+  fi
+  [[ -n "$current" ]] || continue
+
+  if [[ "$current" == "$VIRT_OUTPUT" ]]; then
+    virt_present=1
+    if [[ "$line" =~ ^[[:space:]]*Geometry:[[:space:]]*[0-9]+,[0-9]+[[:space:]]+([0-9]+x[0-9]+) ]]; then
+      virt_info="geometry ${BASH_REMATCH[1]}"
+    elif [[ "$line" =~ ^[[:space:]]*Scale:[[:space:]]*([0-9.]+) ]]; then
+      virt_info="${virt_info}${virt_info:+; }scale ${BASH_REMATCH[1]}"
+    fi
+  fi
+
+  if [[ "$current" == "$PHYSICAL" ]]; then
+    if [[ "$line" =~ ^[[:space:]]*enabled[[:space:]]*$ ]]; then
+      phys_enabled="enabled"
+    elif [[ "$line" =~ ^[[:space:]]*disabled[[:space:]]*$ ]]; then
+      phys_enabled="disabled"
+    elif [[ "$line" =~ ^[[:space:]]*Geometry:[[:space:]]*[0-9]+,[0-9]+[[:space:]]+([0-9]+x[0-9]+) ]]; then
+      phys_info="geometry ${BASH_REMATCH[1]}"
+    elif [[ "$line" =~ ^[[:space:]]*Scale:[[:space:]]*([0-9.]+) ]]; then
+      phys_info="${phys_info}${phys_info:+; }scale ${BASH_REMATCH[1]}"
+    elif [[ "$line" =~ [Rr]eplication[[:space:]]+source:[[:space:]]*(.*) ]]; then
+      phys_mirror="${BASH_REMATCH[1]}"
+    fi
+  fi
+done < <(kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g')
+
+state="OFF"
+if [[ "$mode" == "on" && "$proc_alive" -eq 1 && "$virt_present" -eq 1 && "$phys_enabled" == "disabled" ]]; then
+  state="ON"
+elif [[ "$mode" == "soft" && "$proc_alive" -eq 1 && "$virt_present" -eq 1 && "$phys_enabled" == "enabled" ]]; then
+  state="SOFT"
+elif [[ "$proc_alive" -eq 1 || "$virt_present" -eq 1 || "$mode" != "off" ]]; then
+  if [[ "$mode" == "off" && "$proc_alive" -eq 0 && "$virt_present" -eq 0 ]]; then
+    state="OFF"
+  else
+    state="PARTIAL"
+  fi
+fi
+
+echo "privacy: ${state}"
+echo "mode:     ${mode}"
+echo "physical: ${PHYSICAL} (${phys_enabled}${phys_info:+; ${phys_info}}${phys_mirror:+; replication ${phys_mirror}})"
+echo "virtual:  ${VIRT_OUTPUT} (present=${virt_present}${virt_info:+; ${virt_info}})"
+echo "process:  alive=${proc_alive}${pid:+ pid=${pid}}"
+if [[ -f "${STATE_DIR}/geometry" ]]; then
+  echo "geometry: $(tr '\n' ' ' <"${STATE_DIR}/geometry" | sed 's/ *$//')"
+fi
+
+if rd_privacy_is_zh; then
+  case "$state" in
+    ON)      echo "hint:     本机面板已隐藏；远端捕获虚拟屏" ;;
+    SOFT)    echo "hint:     本机镜像虚拟屏（可见画面）；再执行 rd-privacy-off 彻底关闭" ;;
+    PARTIAL) echo "hint:     状态不一致，可执行 rd-privacy-rescue 恢复" ;;
+  esac
+else
+  case "$state" in
+    ON)      echo "hint:     physical display hidden; remote captures virtual monitor" ;;
+    SOFT)    echo "hint:     physical display mirrors virtual monitor; run rd-privacy-off again for full teardown" ;;
+    PARTIAL) echo "hint:     inconsistent state; run rd-privacy-rescue to recover" ;;
+  esac
+fi
+
+case "$state" in
+  ON)   exit 0 ;;
+  SOFT) exit 3 ;;
+  OFF)  exit 1 ;;
+  *)    exit 2 ;;
+esac

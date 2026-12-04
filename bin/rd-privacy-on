@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Privacy ON: move desktop to virtual monitor and disable the physical display.
+# Reuses an existing virtual head when possible (avoids RustDesk reconnect).
+# First creation while RustDesk already captures the physical panel may need one
+# reconnect — recommended workflow: privacy on -> then connect RustDesk.
+set -euo pipefail
+
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=/dev/null
+source "${RD_PRIVACY_LIB:-${SCRIPT_DIR}/rd-privacy-lib.sh}"
+
+usage() {
+  cat <<'EOF'
+Usage: rd-privacy-on [OPTIONS]
+
+Enable privacy screen mode by creating (or reusing) a KWin virtual monitor via
+krfb-virtualmonitor and disabling the physical display.
+
+Options:
+  -p, --physical OUTPUT    Physical display output name (default: auto-detect)
+  -r, --resolution WxH     Virtual monitor resolution (default: match physical)
+  -s, --scale FACTOR       Virtual monitor HiDPI scale (default: match physical)
+  -V, --version            Show version and exit
+  -h, --help               Show this help message and exit
+
+Environment / Config (~/.config/rd-privacy/config):
+  RD_PRIVACY_PHYSICAL, RD_PRIVACY_RESOLUTION, RD_PRIVACY_SCALE,
+  RD_PRIVACY_VIRT_NAME, RD_PRIVACY_PORT, RD_PRIVACY_VNC_PASSWORD,
+  RD_PRIVACY_RESTART_PLASMA, RD_PRIVACY_NOTIFY, RD_PRIVACY_LANG
+EOF
+}
+
+cli_physical=""
+cli_resolution=""
+cli_scale=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -p|--physical)
+      [[ $# -ge 2 ]] || { echo "error: $1 requires an argument" >&2; exit 2; }
+      cli_physical="$2"
+      shift 2
+      ;;
+    -r|--resolution)
+      [[ $# -ge 2 ]] || { echo "error: $1 requires an argument" >&2; exit 2; }
+      cli_resolution="$2"
+      shift 2
+      ;;
+    -s|--scale)
+      [[ $# -ge 2 ]] || { echo "error: $1 requires an argument" >&2; exit 2; }
+      cli_scale="$2"
+      shift 2
+      ;;
+    -V|--version)
+      echo "rd-privacy-on ${RD_PRIVACY_VERSION}"
+      exit 0
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+rd_privacy_init_vars
+[[ -n "$cli_physical" ]] && RD_PRIVACY_PHYSICAL="$cli_physical"
+[[ -n "$cli_resolution" ]] && RD_PRIVACY_RESOLUTION="$cli_resolution"
+[[ -n "$cli_scale" ]] && RD_PRIVACY_SCALE="$cli_scale"
+
+mkdir -p "$STATE_DIR"
+
+if ! command -v kscreen-doctor >/dev/null 2>&1; then
+  if rd_privacy_is_zh; then
+    rd_privacy_die "未找到 kscreen-doctor，请确认运行在 KDE Plasma 6 环境并安装 libkscreen"
+  else
+    rd_privacy_die "kscreen-doctor not found; please run on KDE Plasma 6 with libkscreen installed"
+  fi
+fi
+
+# When virtual monitor is already running, prefer saved physical output name
+# because the physical panel may currently be disabled.
+if rd_privacy_virtual_running && rd_privacy_virtual_output_present; then
+  PHYSICAL="$(rd_privacy_detect_physical 1)"
+  kscreen-doctor "output.${PHYSICAL}.mirror.none" 2>/dev/null || true
+  kscreen-doctor \
+    "output.${VIRT_OUTPUT}.enable" \
+    "output.${VIRT_OUTPUT}.priority.1" \
+    "output.${PHYSICAL}.disable"
+  printf '%s\n' "$PHYSICAL" >"${STATE_DIR}/physical"
+  printf '%s\n' "$VIRT_OUTPUT" >"${STATE_DIR}/virtual"
+  date -Iseconds >"$ACTIVE_FILE"
+  rd_privacy_set_mode "on"
+  settle_delay="${RD_PRIVACY_SETTLE_DELAY:-0.5}"
+  [[ "$settle_delay" != "0" ]] && sleep "$settle_delay"
+  # Keep icons on primary (virtual = screen 0) so remote Folder View is not empty.
+  rd_privacy_restore_desktop_icons 0 1
+  if rd_privacy_is_zh; then
+    rd_privacy_notify "防窥已开启" "物理面板已隐藏；桌面图标已绑到虚拟主屏"
+  else
+    rd_privacy_notify "Privacy On" "Physical display hidden; desktop icons pinned to virtual primary screen"
+  fi
+  echo "privacy on: reused ${VIRT_OUTPUT}; ${PHYSICAL} disabled; icons -> screen 0"
+  exit 0
+fi
+
+if ! command -v krfb-virtualmonitor >/dev/null 2>&1; then
+  if rd_privacy_is_zh; then
+    rd_privacy_die "未找到 krfb-virtualmonitor，请安装 krfb 软件包"
+  else
+    rd_privacy_die "krfb-virtualmonitor not found; please install the krfb package"
+  fi
+fi
+
+PHYSICAL="$(rd_privacy_detect_physical 0)"
+read -r DETECTED_MODE DETECTED_SCALE DETECTED_LOGICAL <<<"$(rd_privacy_detect_geometry "$PHYSICAL")"
+RESOLUTION="${RD_PRIVACY_RESOLUTION:-$DETECTED_MODE}"
+SCALE="${RD_PRIVACY_SCALE:-$DETECTED_SCALE}"
+VNC_PASSWORD="$(rd_privacy_generate_password)"
+
+kscreen-doctor "output.${PHYSICAL}.enable" 2>/dev/null || true
+pkill -f "krfb-virtualmonitor --name ${VIRT_NAME}" 2>/dev/null || true
+pre_delay="${RD_PRIVACY_PRE_DELAY:-0.3}"
+[[ "$pre_delay" != "0" ]] && sleep "$pre_delay"
+
+nohup krfb-virtualmonitor \
+  --name "$VIRT_NAME" \
+  --resolution "$RESOLUTION" \
+  --scale "$SCALE" \
+  --password "$VNC_PASSWORD" \
+  --port "$VNC_PORT" \
+  >"$LOG_FILE" 2>&1 &
+echo $! >"$PID_FILE"
+
+poll_interval="${RD_PRIVACY_POLL_INTERVAL:-0.25}"
+found=0
+for _ in $(seq 1 40); do
+  if rd_privacy_virtual_output_present; then
+    found=1
+    break
+  fi
+  if ! kill -0 "$(tr -d '[:space:]' <"$PID_FILE")" 2>/dev/null; then
+    if rd_privacy_is_zh; then
+      rd_privacy_die "krfb-virtualmonitor 已提前退出，请查看 ${LOG_FILE}"
+    else
+      rd_privacy_die "krfb-virtualmonitor exited unexpectedly; see ${LOG_FILE}"
+    fi
+  fi
+  sleep "$poll_interval"
+done
+
+if [[ "$found" -ne 1 ]]; then
+  if rd_privacy_is_zh; then
+    rd_privacy_die "等待虚拟输出 ${VIRT_OUTPUT} 超时，请查看 ${LOG_FILE}"
+  else
+    rd_privacy_die "timed out waiting for ${VIRT_OUTPUT}; see ${LOG_FILE}"
+  fi
+fi
+
+kscreen-doctor \
+  "output.${VIRT_OUTPUT}.enable" \
+  "output.${VIRT_OUTPUT}.priority.1" \
+  "output.${PHYSICAL}.disable"
+
+printf '%s\n' "$PHYSICAL" >"${STATE_DIR}/physical"
+printf '%s\n' "$VIRT_OUTPUT" >"${STATE_DIR}/virtual"
+{
+  printf 'mode=%s\nscale=%s\nlogical=%s\n' "$RESOLUTION" "$SCALE" "${DETECTED_LOGICAL:-}"
+} >"${STATE_DIR}/geometry"
+date -Iseconds >"$ACTIVE_FILE"
+rd_privacy_set_mode "on"
+
+settle_delay="${RD_PRIVACY_SETTLE_DELAY:-0.5}"
+[[ "$settle_delay" != "0" ]] && sleep "$settle_delay"
+rd_privacy_restore_desktop_icons 0 1
+
+if rd_privacy_is_zh; then
+  rd_privacy_notify "防窥已开启" "请连接/重连 RustDesk；桌面图标已绑到虚拟主屏"
+else
+  rd_privacy_notify "Privacy On" "Connect/reconnect RustDesk; desktop icons pinned to virtual primary screen"
+fi
+echo "privacy on: created ${VIRT_OUTPUT} mode=${RESOLUTION} scale=${SCALE}; ${PHYSICAL} disabled; icons -> screen 0"

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=RustDesk Privacy On
+Name[zh_CN]=RustDesk 防窥开
+Comment=Move desktop to virtual monitor and disable physical display
+Comment[zh_CN]=桌面迁到虚拟屏并禁用本机面板
+Exec=@BINDIR@/rd-privacy-on
+Icon=video-display
+Categories=Utility;
+X-KDE-Shortcuts=@SHORTCUT_ON@
+StartupNotify=false
+NoDisplay=false

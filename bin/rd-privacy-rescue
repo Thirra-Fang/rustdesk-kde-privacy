@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Emergency full restore (TTY / SSH safe). May require RustDesk reconnect.
+set -euo pipefail
+
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+# shellcheck source=/dev/null
+source "${RD_PRIVACY_LIB:-${SCRIPT_DIR}/rd-privacy-lib.sh}"
+
+usage() {
+  cat <<'EOF'
+Usage: rd-privacy-rescue [OPTIONS]
+
+Emergency recovery script safe to invoke from a Linux TTY (Ctrl+Alt+F3) or SSH
+session when the physical display is stuck disabled or privacy state is PARTIAL.
+
+Re-enables the physical display, terminates any lingering krfb-virtualmonitor
+process, clears stale state files, and restores desktop icon mapping.
+
+Options:
+  -p, --physical OUTPUT    Physical display output name (default: saved or auto-detect)
+  -V, --version            Show version and exit
+  -h, --help               Show this help message and exit
+EOF
+}
+
+cli_physical=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -p|--physical)
+      [[ $# -ge 2 ]] || { echo "error: $1 requires an argument" >&2; exit 2; }
+      cli_physical="$2"
+      shift 2
+      ;;
+    -V|--version)
+      echo "rd-privacy-rescue ${RD_PRIVACY_VERSION}"
+      exit 0
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+export DISPLAY="${DISPLAY:-:0}"
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && [[ -S "/run/user/$(id -u)/bus" ]]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+fi
+
+rd_privacy_init_vars
+[[ -n "$cli_physical" ]] && RD_PRIVACY_PHYSICAL="$cli_physical"
+PHYSICAL="$(rd_privacy_detect_physical 1)"
+
+echo "rescue: full teardown (physical=${PHYSICAL})..."
+rd_privacy_teardown "$PHYSICAL"
+echo "rescue: done"
+kscreen-doctor -o 2>/dev/null | sed -n '1,25p' || true

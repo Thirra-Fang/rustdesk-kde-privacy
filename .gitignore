@@ -1,0 +1,13 @@
+# Editor & OS files
+*~
+*.swp
+*.swo
+.DS_Store
+.vscode/
+.idea/
+
+# Runtime / test temporary artifacts
+*.log
+*.pid
+tmp/
+.tmp/

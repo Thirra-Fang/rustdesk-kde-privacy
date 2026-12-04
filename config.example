@@ -1,0 +1,40 @@
+# Optional user configuration for rustdesk-kde-privacy.
+# Copy to: ~/.config/rd-privacy/config
+#
+# Syntax: KEY=VALUE (comments start with #).
+# Environment variables and CLI flags always override values set here.
+
+# Physical display output name as reported by `kscreen-doctor -o` (e.g., eDP-1, DP-1, HDMI-A-1).
+# Leave empty to auto-detect the active physical display.
+# RD_PRIVACY_PHYSICAL=
+
+# Virtual monitor resolution (WxH), e.g. 1920x1080 or 2560x1600.
+# Leave empty to match the detected physical display resolution.
+# RD_PRIVACY_RESOLUTION=
+
+# Virtual monitor HiDPI scale factor, e.g. 1, 1.25, 1.5, 2.
+# Leave empty to match the detected physical display scale.
+# RD_PRIVACY_SCALE=
+
+# Virtual monitor suffix name (resulting KWin output: Virtual-<name>).
+# RD_PRIVACY_VIRT_NAME=rdprivacy
+
+# Local TCP port used by krfb-virtualmonitor (required by krfb-virtualmonitor CLI).
+# Ensure your firewall does NOT expose this port to untrusted networks.
+# RD_PRIVACY_PORT=5910
+
+# Password passed to krfb-virtualmonitor.
+# Leave empty (recommended) to generate a random ephemeral password on every session.
+# RD_PRIVACY_VNC_PASSWORD=
+
+# Whether to restart plasmashell after remapping desktop icons:
+#   unset (default) -> 1 on privacy ON / teardown, 0 on soft-off
+#   0               -> never restart plasmashell (only rewrite config)
+#   1               -> always restart plasmashell
+# RD_PRIVACY_RESTART_PLASMA=
+
+# Desktop notifications via notify-send (1 = enabled, 0 = disabled).
+# RD_PRIVACY_NOTIFY=1
+
+# Notification and status hint language: auto | zh | en
+# RD_PRIVACY_LANG=auto
